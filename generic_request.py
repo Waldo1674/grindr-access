@@ -4,6 +4,48 @@ import zlib
 from .utils import gen_l_dev_info
 
 
+class GrindrRequestError(Exception):
+    """Raised when Grindr's API returns something other than a decodable JSON body."""
+
+    def __init__(self, message, status_code=None, raw_body=b""):
+        super().__init__(message)
+        self.status_code = status_code
+        self.raw_body = raw_body
+
+
+def _decode_response(response_bytes, status_code):
+    """Best-effort decode of a Grindr response body into JSON.
+
+    Real responses are gzip-compressed JSON, but blocked/rate-limited/error
+    responses (e.g. from Cloudflare in front of grindr.mobi) can come back
+    empty or as plain, uncompressed text. Surface the real HTTP status and a
+    body preview instead of letting a raw zlib/json exception leak out.
+    """
+    if not response_bytes:
+        raise GrindrRequestError(
+            f"Grindr returned an empty response (HTTP {status_code}). "
+            "This usually means the request was blocked or rate-limited.",
+            status_code=status_code,
+            raw_body=response_bytes,
+        )
+
+    try:
+        decompressed = zlib.decompress(response_bytes, zlib.MAX_WBITS | 16)
+    except zlib.error:
+        # Not gzip after all (e.g. a plain-text error/HTML page) - try raw.
+        decompressed = response_bytes
+
+    try:
+        return json.loads(decompressed)
+    except json.JSONDecodeError as e:
+        preview = decompressed[:200]
+        raise GrindrRequestError(
+            f"Grindr returned a non-JSON response (HTTP {status_code}): {preview!r}",
+            status_code=status_code,
+            raw_body=decompressed,
+        ) from e
+
+
 def generic_jpeg_upload(path, image_io, auth_token=None, proxy=None, proxy_port=None):
     buffer = image_io.read()
 
@@ -45,11 +87,11 @@ def generic_jpeg_upload(path, image_io, auth_token=None, proxy=None, proxy_port=
 
     c.setopt(c.WRITEFUNCTION, handle_response)
     c.perform()
+    status_code = c.getinfo(pycurl.RESPONSE_CODE)
     c.close()
 
     response_data = b"".join(response_data)
-    decompressed_response = zlib.decompress(response_data, zlib.MAX_WBITS | 16)
-    return json.loads(decompressed_response)
+    return _decode_response(response_data, status_code)
 
 
 def generic_post(path, data, auth_token=None, proxy=None, proxy_port=None):
@@ -94,11 +136,11 @@ def generic_post(path, data, auth_token=None, proxy=None, proxy_port=None):
 
     c.setopt(c.WRITEFUNCTION, handle_response)
     c.perform()
+    status_code = c.getinfo(pycurl.RESPONSE_CODE)
     c.close()
 
     response_data = b"".join(response_data)
-    decompressed_response = zlib.decompress(response_data, zlib.MAX_WBITS | 16)
-    return json.loads(decompressed_response)
+    return _decode_response(response_data, status_code)
 
 
 def generic_put(path, data, auth_token=None, proxy=None, proxy_port=None):
@@ -144,18 +186,11 @@ def generic_put(path, data, auth_token=None, proxy=None, proxy_port=None):
 
     c.setopt(c.WRITEFUNCTION, handle_response)
     c.perform()
+    status_code = c.getinfo(pycurl.RESPONSE_CODE)
     c.close()
 
     response_data = b"".join(response_data)
-    try:
-        decompressed_response = zlib.decompress(response_data, zlib.MAX_WBITS | 16)
-    except zlib.error as e:
-        return {"error": "Decompression failed", "details": str(e)}
-
-    try:
-        return json.loads(decompressed_response)
-    except json.JSONDecodeError as e:
-        return {"error": "JSON decoding failed", "details": str(e)}
+    return _decode_response(response_data, status_code)
 
 
 def generic_get(path, data, auth_token=None, proxy=None, proxy_port=None):
@@ -203,9 +238,8 @@ def generic_get(path, data, auth_token=None, proxy=None, proxy_port=None):
 
     c.setopt(c.WRITEFUNCTION, handle_response)
     c.perform()
+    status_code = c.getinfo(pycurl.RESPONSE_CODE)
     c.close()
 
     response_data = b"".join(response_data)
-
-    decompressed_response = zlib.decompress(response_data, zlib.MAX_WBITS | 16)
-    return json.loads(decompressed_response)
+    return _decode_response(response_data, status_code)
